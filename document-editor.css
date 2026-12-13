@@ -8,3 +8,37 @@
 @media(max-width:720px){.document-filebar{padding:8px;gap:6px;flex-wrap:wrap}.document-file-identity{min-width:140px}.document-file-icon{width:30px;height:34px}.document-file-actions{flex-wrap:wrap}.document-file-actions button{min-height:44px;padding:5px 8px}.document-toolbar{flex-wrap:nowrap;padding:5px 8px}.document-tool-group{padding:0 7px}.document-toolbar button{min-height:44px}.document-surface{padding:12px 8px 24px}.document-editable .tiptap{padding:22px 18px;min-height:500px;font-size:15px}}
 
 .document-file-warning:not([hidden]){padding:8px 12px;background:#fff2ca;color:#5d4000;border-top:1px solid #e2c76d;font-size:0.9rem}
+
+.document-editor-content{container-type:inline-size}
+.document-toolbar button:disabled{opacity:.54;cursor:default}
+.document-file-actions button:focus-visible,.document-toolbar button:focus-visible{outline:2px solid currentColor;outline-offset:-3px}
+.document-filebar input:focus-visible{box-shadow:0 2px #6985e9}
+.document-empty .tiptap p:only-child::before{content:"Start typing…";float:left;height:0;pointer-events:none;color:#69768b}
+.document-toolbar button.document-more{display:none}
+.document-editor-content .app-status{font-size:12px}
+.document-file-label{font-size:11px}
+@container (max-width:950px){
+ .document-filebar{padding:6px 8px;gap:6px}
+ .document-file-identity{min-width:140px}
+ .document-file-icon{width:30px;height:34px}
+ .document-file-actions{gap:4px}
+ .document-file-actions button{min-height:44px;padding:4px 7px}
+ .document-surface{padding:12px 8px 24px}
+ .document-editable .tiptap{padding:22px 18px;min-height:500px;font-size:16px}
+ .document-toolbar{flex-wrap:wrap;align-items:center;gap:3px;padding:5px 8px;overflow:auto;max-height:45%}
+ .document-tool-group,.document-tool-buttons{display:contents}
+ .document-tool-caption{display:none}
+ .document-toolbar button{min-height:44px;min-width:44px}
+ .document-toolbar button.document-more{display:flex;justify-content:center;background:var(--desktop-surface,#edf0f5)}
+ .document-toolbar:not(.document-expanded) button:not(.document-quick,.document-more){display:none}
+ .document-toolbar.document-expanded{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));align-content:start}
+ .document-expanded button.document-more{order:-1;grid-column:1/-1;position:sticky;top:0;z-index:1}
+}
+@container (max-width:600px){
+ .document-file-actions{width:100%}
+ .document-filebar .document-file-actions button[data-compact]{font-size:0;padding:4px 3px;flex:1 0 auto}
+ .document-filebar .document-file-actions button[data-compact]::after{content:attr(data-compact);font-size:12px}
+ .document-toolbar:not(.document-expanded){justify-content:space-between}
+ .document-toolbar:not(.document-expanded) button.document-quick{font-size:0;justify-content:center;gap:0}
+ .document-quick svg{width:20px;height:20px}
+}

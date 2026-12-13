@@ -1,19 +1,50 @@
 # Document Editor
 
 This app bundles open-source Tiptap and stores editable `.codidoc` reports in
-the account's version-checked browser/server mirror. It also opens and saves
+My files. A signed-in account uses a version-checked browser and server
+mirror. Guest files last only in the current tab. Document Editor also opens and saves
 existing reports with the legacy `.doc` extension. Both use the Codi document
 JSON format. Export PDF creates a separate file in My files. Preview PDF opens
 the independent PDF Viewer. Images are embedded in the report. The PDF generator supports basic
 report content and reports unsupported features or characters instead of
 silently claiming a faithful export. It is not a Word-compatible layout engine.
 
-Use **Open from My files** to open a saved report, or **Choose save folder**
-to select where the current report will be saved. A bare name keeps the
-current folder. A path such as `Documents/Tide report` uses that folder in My
-files. Save adds `.codidoc` when the filename has no extension. A document that fails to
-open leaves the current report and its unsaved changes available. Saving first
-writes to the account's browser storage and then synchronizes with the server. Saving over another report asks for confirmation; a changed or removed saved report requires reopening or saving a copy. PDF export captures the document and destination at the start, and reports if later edits were not included.
+## First minute
+
+Start typing on the page or choose **Open from My files** (**Open** on a
+phone). You can open a saved Codi report or import a UTF-8 `.txt` file. If
+the file is still on your device, upload it in Files first. The filename
+label shows whether the destination lasts only in this tab. Change the
+filename and press **Save** or **Ctrl+S** (**Command+S** on Mac). A guest
+who needs to keep a report can download it from Files before closing the tab.
+
+Import turns each text line into a paragraph. Blank lines and literal markup
+are preserved. The editor suggests a new `.codidoc` file in the same folder.
+The original `.txt` stays untouched. Import accepts at most 1 MiB and 10,000
+lines. An invalid encoding, binary control character or oversized file leaves
+the current report available. Ordinary Word documents do not use the Codi
+report format.
+
+On a phone, Bold, Italic, Underline, Undo and Redo are always in the first
+row. Tap **More** for headings, lists, links, tables, images and page breaks.
+Scroll the tools vertically and tap **Less** to return to the quick controls.
+Unavailable history and table operations dim. Close a PDF preview to return
+to the same report and your edits. The title bar and accessible window name
+follow the file you open or save. Older desktops may require selecting the
+open report from the Document Editor icon.
+
+## Files and formatting
+
+Use **Choose save folder** (**Folder** on a phone) to select the destination.
+A bare name keeps the current folder. A path such as `Documents/Tide report`
+uses that folder in My files. Save adds `.codidoc` to names without an
+extension. If a document fails to open, the current report and unsaved
+changes stay available. Saving first writes to browser storage. Signed-in
+reports then synchronize with the server. Replacing another report asks
+for confirmation. A changed or removed report requires reopening or saving
+a copy. PDF export captures the document and destination at the start and
+reports if later edits were left out.
+
 Use the Image button to choose a PNG, JPEG, or WebP already in My files.
 The image's filename must match its file signature; mismatches are rejected
 before changing the report. Images are also decoded before insertion, but the
@@ -28,7 +59,7 @@ Embedded PNG and JPEG may be pasted; ordinary text paste still works. Other
 clipboard formats and images already in saved reports are not comprehensively
 checked; PDF output is a static document.
 
-Run `npm ci --prefix apps/document-editor --ignore-scripts` before
+Run `npm ci --ignore-scripts` from this repository before
 building. The bundled pdfmake Roboto fonts are distributed under the Apache
 License 2.0; see ROBOTO-LICENSE.txt and the dependency license notices.
 
@@ -179,3 +210,46 @@ Plain text omits formatting and images. Appending preserves the existing rich
 content and uses the normal dirty and undo handling; the command refuses to
 interrupt a focused editor. Save through the app's normal controls. This is not
 a full rich-document editing API or a remote agent connection.
+
+## Regression checks
+
+Run the reference and import tests with Node.
+
+```sh
+node --test tests/reference/*.test.mjs tests/text-import.test.mjs
+```
+
+The packaged editor worked in Chromium with Intel UHD Graphics 620 and
+SwiftShader software rendering at a 390-pixel emulated phone width and a
+1366-pixel desktop width. These examples ran without a dedicated GPU. The
+browser's reported WebGL adapter identifies the test environment. It does
+not establish how every editor operation was rendered.
+
+The browser test launches a loopback development server with disposable
+account storage. It exercises guest and signed-in Files upload, text import,
+formatting, undo and redo, invalid input, overwrite cancellation, destination
+selection, save, preview, export, reopening, command revisions and download
+checks. It signs in from a fresh browser profile to verify the account copy.
+This is local evidence. Physical touch, production sessions and large or
+complex report performance remain unverified.
+
+Use Python Playwright with Chromium installed. Set `VIEWER` to the assembled
+viewer directory containing the matching Desktop, Files, Document Editor
+and PDF Viewer packages. Set `WEBOS` to the WebOS source root, `BACKEND` to
+the development server's Python interpreter and `PROOF` to a private
+directory outside the viewer and repositories. Supply the local source
+roots for the backend modules through repeated `--backend-source` options.
+
+```sh
+for mode in gpu software
+do
+  python3 tests/desktop_reader.py --viewer "$VIEWER" \
+    --backend-script "$WEBOS/scripts/run_development.py" \
+    --backend-python "$BACKEND" \
+    --backend-source "$WEBOS/platform/accounts/src" \
+    --backend-source "$WEBOS/platform/storage/src" \
+    --backend-source "$WEBOS/platform/runtime/src" \
+    --backend-source "$WEBOS/scripts" \
+    --output "$PROOF" --renderer "$mode" --widths 390 1366 || exit 1
+done
+```
