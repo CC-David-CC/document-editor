@@ -8,21 +8,8 @@ import {TableKit} from '@tiptap/extension-table';
 import {isAnimatedImage} from './animation.mjs';
 import {validateTable} from './table-validation.mjs';
 import './document-editor.css';
-const FORMAT='codi-document/1',MAX_IMAGE=4*1024*1024;
-const REPORT_EXTENSION=/\.(?:doc|codidoc)$/i;
-const DEFAULT_REPORT_NAME='Untitled.codidoc';
-
-function reportPath(context, value, current) {
- const text=value.trim();
- if(!text||text.endsWith('/'))throw Error('Enter a report filename.');
- const folder=current.slice(0,current.lastIndexOf('/')+1);
- const destination=text.startsWith('/')?text:text.includes('/')?'/'+text:folder+text;
- const resolved=context.path(destination);
- const name=resolved.slice(resolved.lastIndexOf('/')+1);
- if(!name.includes('.'))return context.path(resolved+'.codidoc');
- if(!REPORT_EXTENSION.test(name))throw Error('Report filenames must end in .codidoc or .doc.');
- return resolved;
-}
+import {DEFAULT_REPORT_NAME,FORMAT,REPORT_EXTENSION,readReport,reportPath} from './report-format.mjs';
+const MAX_IMAGE=4*1024*1024;
 
 const safeImage=src=>/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+=*$/i.test(src||'');
 function clipboardImageProblem(html){
@@ -117,16 +104,12 @@ export function mount(host){
  async function load(target=state.path,expectedRevision){if(busy||!valid())return;busy=true;checkSerial++;lifecycle.changed();editor.setEditable(false,false);let fileRead=false;try{const c=await mirrorFileContext(),p=c.path(target),r=await c.files.read(p);if(!valid()||!c.valid())return;if(expectedRevision&&r.sha256!==expectedRevision)throw Error('The selected document changed. Choose it again from Files.');fileRead=true;
       const importing=/\.txt$/i.test(p);
       const destination=importing?c.path(p.replace(/\.txt$/i,'.codidoc')):p;
-      let document;
+      let document,saveAs;
       if(importing){
         if(r.status==='conflict')throw Error('Resolve the text file conflict in Files before importing.');
         document=importText(r.data);
       }else{
-        let value;
-        try{value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(r.data));}
-        catch{throw Error('This is not a valid Codi document. Choose a .codidoc report or a UTF-8 .txt file.');}
-        if(value?.format!==FORMAT||!value.document)throw Error('This is not a supported Codi document.');
-        document=value.document;
+        ({document,saveAs}=readReport(p,r.data));
       }
       validateTree(document);
       const parsed=editor.schema.nodeFromJSON(document);
@@ -138,14 +121,18 @@ export function mount(host){
       retryPath=null;
       retryButton.hidden=true;
       w.launchContext=importing?null:Object.freeze({version:1,storage:'mirror',path:p,owner});
-      state.path=path.value=destination;
+      // Retain the legacy source for version checks until Save As succeeds.
+      state.path=destination;
+      path.value=saveAs||destination;
+      setSaveLabel(!!saveAs);
       state.version=importing?null:r.version;
       state.loaded=true;
       state.dirty=importing;
       state.attention=r.status==='conflict';
       warn(state.attention?'This file has conflicting copies. Resolve them in Files.':'');
       w.title=destination.split('/').pop()+' — Document Editor';
-      tell(importing?'Text imported. Save a new report to keep your edits.':
+      tell(saveAs?'Legacy Codi report. Save As creates a .codidoc copy and keeps the original .doc.':
+        importing?'Text imported. Save a new report to keep your edits.':
         state.attention?'This file has conflicting copies. Resolve them in Files.':'Ready.');
      }catch(e){if(valid()&&!state.loaded){state.path=target==='/'+DEFAULT_REPORT_NAME?'/Untitled-recovery.codidoc':'/'+DEFAULT_REPORT_NAME;state.version=null;state.loaded=true;state.dirty=false;state.attention=false;path.value=state.path;if(!fileRead&&launch?.path===target){retryPath=target;retryButton.hidden=false;}else w.launchContext=null;w.title=state.path.split('/').pop()+' — Document Editor';warn('');tell('Could not open document: '+e.message+(retryPath?' Retry opening it, or work in the separate blank document.':' A new blank document is ready.'));}else tell('Could not open document: '+e.message);}finally{busy=false;lifecycle.changed();if(valid()&&state.loaded){editor.setEditable(true,false);if(state.version)void mirrorFileContext().then(checkFile).catch(()=>{});}}}
  const savedConflict='Saved on this device. Enter a new filename and save to keep both versions.';
@@ -163,12 +150,18 @@ export function mount(host){
       syncingVersion=result.version;
     }
   }
- async function save(){if(choosingFolder){tell('Finish choosing a folder before saving.');return;}if(busy||opening||!valid()||!state.loaded)return;busy=true;checkSerial++;lifecycle.changed();const guard=pendingFileOperation(),change=state.edits,target=path.value,current=state.path;let savedContext=null;try{const snapshot=editor.getJSON(),c=await mirrorFileContext(),p=reportPath(c,target,current);validateTree(snapshot);let version=null;try{const existing=await c.files.stat(p);if(existing.status==='conflict')throw Error('That filename has conflicting copies. Enter a new filename and save a separate copy.');if(p===state.path&&state.version){if(existing.version!==state.version)throw Error('The saved document changed. Save a copy or reopen it.');}else if(!await host.ui.confirm('Replace the existing document '+p+'?',{title:'Replace document',confirmLabel:'Replace',danger:true,signal:host.signal})){tell('Save cancelled. Your edits are still open.');return;}version=existing.version;}catch(e){if(e.message!=='File not found.')throw e;if(p===state.path&&state.version)throw Error('The saved document was removed. Save a copy or reopen it.');}if(!valid()||!c.valid())return;const bytes=new TextEncoder().encode(JSON.stringify({format:FORMAT,document:snapshot}));const r=await c.files.write(p,bytes,version);if(!valid()||!c.valid())return;retryPath=null;retryButton.hidden=true;w.launchContext=Object.freeze({version:1,storage:'mirror',path:p,owner});if(state.path!==p)commandRevision++;state.path=p;state.version=r.version;state.dirty=state.edits!==change;guard.committed();state.attention=r.status==='conflict';warn(state.attention?'This file has conflicting copies. Resolve them in Files.':'');savedContext=c;if(path.value===target)path.value=p;w.title=p.split('/').pop()+' — Document Editor';reportSave(c.storage,r);}catch(e){tell(e.message);}finally{guard.finish();busy=false;lifecycle.changed();if(valid()&&state.version)void (savedContext?Promise.resolve(savedContext):mirrorFileContext()).then(checkFile).catch(()=>{});}}
+ async function save(){if(choosingFolder){tell('Finish choosing a folder before saving.');return;}if(busy||opening||!valid()||!state.loaded)return;busy=true;checkSerial++;lifecycle.changed();const guard=pendingFileOperation(),change=state.edits,target=path.value,current=state.path;let savedContext=null;try{const snapshot=editor.getJSON(),c=await mirrorFileContext(),p=reportPath(c,target,current);validateTree(snapshot);let version=null;try{const existing=await c.files.stat(p);if(existing.status==='conflict')throw Error('That filename has conflicting copies. Enter a new filename and save a separate copy.');if(p===state.path&&state.version){if(existing.version!==state.version)throw Error('The saved document changed. Save a copy or reopen it.');}else if(!await host.ui.confirm('Replace the existing document '+p+'?',{title:'Replace document',confirmLabel:'Replace',danger:true,signal:host.signal})){tell('Save cancelled. Your edits are still open.');return;}version=existing.version;}catch(e){if(e.message!=='File not found.')throw e;if(p===state.path&&state.version)throw Error('The saved document was removed. Save a copy or reopen it.');}if(!valid()||!c.valid())return;const bytes=new TextEncoder().encode(JSON.stringify({format:FORMAT,document:snapshot}));const r=await c.files.write(p,bytes,version);if(!valid()||!c.valid())return;retryPath=null;retryButton.hidden=true;w.launchContext=Object.freeze({version:1,storage:'mirror',path:p,owner});if(state.path!==p)commandRevision++;state.path=p;state.version=r.version;setSaveLabel(false);state.dirty=state.edits!==change;guard.committed();state.attention=r.status==='conflict';warn(state.attention?'This file has conflicting copies. Resolve them in Files.':'');savedContext=c;if(path.value===target)path.value=p;w.title=p.split('/').pop()+' — Document Editor';reportSave(c.storage,r);}catch(e){tell(e.message);}finally{guard.finish();busy=false;lifecycle.changed();if(valid()&&state.version)void (savedContext?Promise.resolve(savedContext):mirrorFileContext()).then(checkFile).catch(()=>{});}}
  async function pdf(previewOnly){if(choosingFolder){tell('Finish choosing a folder first.');return;}if(busy||opening||!valid()||!state.loaded)return;busy=true;checkSerial++;lifecycle.changed();const guard=previewOnly?null:pendingFileOperation(),button=previewOnly?'Preparing preview…':'Creating PDF…',target=path.value,current=state.path,change=state.edits;tell(button);try{const snapshot=editor.getJSON();validateTree(snapshot);const module=await import('./pdf-export.mjs'),bytes=await module.makePdf(snapshot);if(!valid())return;if(previewOnly){desktop.openPdfPreview(owner,bytes,target);if(valid())tell(state.edits===change?'PDF preview opened in PDF Viewer.':'PDF preview shows earlier edits; newer changes are not included.');}else{const c=await mirrorFileContext();const destination=c.path(reportPath(c,target,current).replace(REPORT_EXTENSION,'.pdf'));let version=null;try{const existing=await c.files.stat(destination);if(existing.status==='conflict')throw Error('Resolve the existing PDF conflict in Files first.');if(!await host.ui.confirm('Replace the existing PDF '+destination+'?',{title:'Replace PDF',confirmLabel:'Replace',danger:true,signal:host.signal})){tell('PDF export cancelled.');return;}version=existing.version;}catch(e){if(e.message!=='File not found.')throw e;}if(!valid()||!c.valid())return;const result=await c.files.write(destination,bytes,version);if(valid()&&c.valid())tell(result.status==='conflict'?'PDF saved on this device, but the server has a conflicting copy. Resolve it in Files: '+destination:state.edits===change?(c.storage==='temporary'?'PDF saved in this tab: ':'PDF saved on this device; syncing with server: ')+destination:'Saved a PDF of earlier edits; newer changes are not included: '+destination);}}catch(e){tell(e.message);}finally{guard?.finish();busy=false;lifecycle.changed();if(valid()&&state.version)void mirrorFileContext().then(checkFile).catch(()=>{});}}
- const fileIdentity=make('div','document-file-identity'),fileIcon=make('span','document-file-icon','▤'),fileFields=make('div','document-file-fields'),fileLabel=make('span','document-file-label','Report filename (.codidoc)');fileFields.append(fileLabel,path);fileIdentity.append(fileIcon,fileFields);const fileActions=make('div','document-file-actions');fileActions.append(textButton('Open from My files',async()=>{if(busy||opening||choosingFolder||!valid())return;opening=true;lifecycle.changed();try{const initial=state.edits,doc=documentSerial;if(state.dirty&&!await host.ui.confirm('Discard unsaved edits and open another file?',{title:'Unsaved changes',confirmLabel:'Discard changes',cancelLabel:'Keep editing',danger:true,signal:host.signal}))return;if(!valid())return;if(state.edits!==initial||documentSerial!==doc){tell('The report changed while confirming. Choose Open again.');return;}const selected=await host.storage.pickFile({extensions:['.doc','.codidoc','.txt'],signal:host.signal});if(!selected||!valid())return;if(documentSerial!==doc){tell('The report changed while choosing a file. Choose Open again.');return;}if(state.edits!==initial){const beforeConfirmation=state.edits;if(!await host.ui.confirm('Discard edits made while choosing a file?',{title:'Unsaved changes',confirmLabel:'Discard changes',cancelLabel:'Keep editing',danger:true,signal:host.signal}))return;if(!valid())return;if(state.edits!==beforeConfirmation||documentSerial!==doc){tell('The report changed while confirming. Choose Open again.');return;}}await load(selected);}catch(e){if(valid())tell('Could not choose a document: '+e.message);}finally{opening=false;lifecycle.changed();}}),textButton('Choose save folder',async()=>{if(busy||opening||choosingFolder||!valid()||!state.loaded||typeof host.storage.pickFolder!=='function')return;choosingFolder=true;lifecycle.changed();const target=path.value,priorPath=state.path,priorVersion=state.version,doc=documentSerial;try{const folder=await host.storage.pickFolder({signal:host.signal});if(folder===null||!valid())return;const c=await mirrorFileContext();if(!valid()||!c.valid())return;if(busy||opening||path.value!==target||state.path!==priorPath||state.version!==priorVersion||documentSerial!==doc){tell('The destination changed while choosing a folder. Choose it again.');return;}const name=target.trim().split('/').filter(Boolean).pop()||DEFAULT_REPORT_NAME;path.value=c.path((folder==='/'?'':folder)+'/'+c.name(name));}catch(e){if(valid())tell('Could not choose folder: '+e.message);}finally{choosingFolder=false;lifecycle.changed();}}),textButton('Save',save,'document-save'),textButton('Preview PDF',()=>pdf(true)),textButton('Export PDF',()=>pdf(false)));const compact=['Open','Folder','Save','Preview','Export PDF'];
+ const saveButton=textButton('Save',save,'document-save');
+ function setSaveLabel(migrating){
+  const label=migrating?'Save As':'Save';
+  saveButton.textContent=saveButton.dataset.compact=saveButton.title=label;
+  saveButton.setAttribute('aria-label',label);
+ }
+ const fileIdentity=make('div','document-file-identity'),fileIcon=make('span','document-file-icon','▤'),fileFields=make('div','document-file-fields'),fileLabel=make('span','document-file-label','Report filename (.codidoc)');fileFields.append(fileLabel,path,make('span','document-format-help','Use WordCraft for .docx files. Export PDF to share.'));fileIdentity.append(fileIcon,fileFields);const fileActions=make('div','document-file-actions');fileActions.append(textButton('Open from My files',async()=>{if(busy||opening||choosingFolder||!valid())return;opening=true;lifecycle.changed();try{const initial=state.edits,doc=documentSerial;if(state.dirty&&!await host.ui.confirm('Discard unsaved edits and open another file?',{title:'Unsaved changes',confirmLabel:'Discard changes',cancelLabel:'Keep editing',danger:true,signal:host.signal}))return;if(!valid())return;if(state.edits!==initial||documentSerial!==doc){tell('The report changed while confirming. Choose Open again.');return;}const selected=await host.storage.pickFile({extensions:['.doc','.codidoc','.txt'],signal:host.signal});if(!selected||!valid())return;if(documentSerial!==doc){tell('The report changed while choosing a file. Choose Open again.');return;}if(state.edits!==initial){const beforeConfirmation=state.edits;if(!await host.ui.confirm('Discard edits made while choosing a file?',{title:'Unsaved changes',confirmLabel:'Discard changes',cancelLabel:'Keep editing',danger:true,signal:host.signal}))return;if(!valid())return;if(state.edits!==beforeConfirmation||documentSerial!==doc){tell('The report changed while confirming. Choose Open again.');return;}}await load(selected);}catch(e){if(valid())tell('Could not choose a document: '+e.message);}finally{opening=false;lifecycle.changed();}}),textButton('Choose save folder',async()=>{if(busy||opening||choosingFolder||!valid()||!state.loaded||typeof host.storage.pickFolder!=='function')return;choosingFolder=true;lifecycle.changed();const target=path.value,priorPath=state.path,priorVersion=state.version,doc=documentSerial;try{const folder=await host.storage.pickFolder({signal:host.signal});if(folder===null||!valid())return;const c=await mirrorFileContext();if(!valid()||!c.valid())return;if(busy||opening||path.value!==target||state.path!==priorPath||state.version!==priorVersion||documentSerial!==doc){tell('The destination changed while choosing a folder. Choose it again.');return;}const name=target.trim().split('/').filter(Boolean).pop()||DEFAULT_REPORT_NAME;path.value=c.path((folder==='/'?'':folder)+'/'+c.name(name));}catch(e){if(valid())tell('Could not choose folder: '+e.message);}finally{choosingFolder=false;lifecycle.changed();}}),saveButton,textButton('Preview PDF',()=>pdf(true)),textButton('Export PDF',()=>pdf(false)));const compact=['Open','Folder','Save','Preview','Export PDF'];
  for(const [i,button] of Array.from(fileActions.children).entries()){
   button.dataset.compact=compact[i];
-  button.title=i===0?'Open a Codi report or import a UTF-8 text file':button.textContent;
+  button.title=i===0?'Open a .codidoc or legacy Codi .doc report, or import a UTF-8 text file':button.textContent;
   button.setAttribute('aria-label',button.textContent);
  }
  bar.append(fileIdentity,fileActions);toolbar.setAttribute('role','toolbar');toolbar.setAttribute('aria-label','Document formatting');updateControls();

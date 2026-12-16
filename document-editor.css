@@ -17,6 +17,7 @@
 .document-toolbar button.document-more{display:none}
 .document-editor-content .app-status{font-size:12px}
 .document-file-label{font-size:11px}
+.document-format-help{font-size:11px;line-height:1.3;color:var(--desktop-muted,#59677b)}
 @container (max-width:950px){
  .document-filebar{padding:6px 8px;gap:6px}
  .document-file-identity{min-width:140px}

@@ -2,9 +2,12 @@
 
 This app bundles open-source Tiptap and stores editable `.codidoc` reports in
 My files. A signed-in account uses a version-checked browser and server
-mirror. Guest files last only in the current tab. Document Editor also opens and saves
-existing reports with the legacy `.doc` extension. Both use the Codi document
-JSON format. Export PDF creates a separate file in My files. Preview PDF opens
+mirror. Guest files last only in the current tab. Reports use Codi document
+JSON. When opening a legacy Codi `.doc` report, **Save As** suggests a
+`.codidoc` copy in the same folder. The original stays intact, and replacing
+an existing copy requires confirmation. Use WordCraft for Word `.docx`
+files. Convert binary Word `.doc` files to `.docx` before opening them in
+WordCraft. Export PDF creates a separate file in My files. Preview PDF opens
 the independent PDF Viewer. Images are embedded in the report. The PDF generator supports basic
 report content and reports unsupported features or characters instead of
 silently claiming a faithful export. It is not a Word-compatible layout engine.
@@ -126,8 +129,8 @@ to finish. If the document destination changes while it is open, the new path
 is preserved and the folder must be chosen again. A late choice after closing
 the window is discarded.
 
-If `/Untitled.doc` fails to open, the separate blank report defaults to
-`/Untitled-recovery.doc`, so an ordinary Save targets a different file. Desktop
+If `/Untitled.codidoc` fails to open, the separate blank report defaults to
+`/Untitled-recovery.codidoc`, so an ordinary Save targets a different file. Desktop
 and emulated-phone account tests saved and synced that scratch report, confirmed
 the original remained unchanged, and retried the original successfully.
 Physical touch and additional failure causes remain unverified.
@@ -161,7 +164,7 @@ changed-document and close/reopen checks passed locally. This uses text caret
 positions; non-text selections are left to the editor. Complex nested tables,
 physical touch and pixel-level layout were not verified.
 
-The file bar identifies `.doc` as this editor’s own report format, not a Word file, and points to PDF export for sharing. This clarification stays visible as the report is edited and saved.
+The file bar identifies `.codidoc` as the report format and points to WordCraft for DOCX and PDF export for sharing. This clarification stays visible as the report is edited and saved.
 
 The registered-account report workflow is covered by
 `tests/document-report-workflow-review.test.mjs`: a heading, bold text, list,
