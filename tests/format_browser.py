@@ -26,9 +26,10 @@ const test=window.test={data,selected:legacy,writes:[],questions:[],accepted:fal
 const versions=new Map([...data.keys()].map(k=>[k,1]));
 const files={
  subscribe:()=>()=>{},
- stat:async p=>{if(!data.has(p))throw Error('File not found.');return {version:versions.get(p)}},
+ stat:async p=>{if(!data.has(p))throw Error('File not found.');return {version:versions.get(p),sha256:String(versions.get(p)),acceptedRevision:"entry."+versions.get(p)}},
  read:async p=>({...await files.stat(p),data:data.get(p)}),
- write:async(p,bytes,version)=>{
+ write:async(p,bytes,version,options)=>{
+  if(version!==null&&options.previousRevision!=='entry.'+version)throw Error('Missing identity.');
   if((versions.get(p)??null)!==version)throw Error('Version mismatch.');
   test.writes.push([p,version]);data.set(p,bytes);versions.set(p,(version??0)+1);
   return files.stat(p);
@@ -124,6 +125,15 @@ def run(browser, desktop, width):
     click('Export PDF')
     expect(status).to_contain_text('/Notes/Shift.pdf',timeout=20000)
     assert page.evaluate("new TextDecoder().decode(test.data.get('/Notes/Shift.pdf').slice(0,5))") == '%PDF-'
+    page.evaluate("test.savedPDF=test.data.get('/Notes/Shift.pdf');test.saveCount=test.writes.length")
+    editor.click()
+    page.keyboard.press('Control+End')
+    page.keyboard.insert_text('航')
+    click('Export PDF')
+    expect(status).to_contain_text('航')
+    expect(status).to_contain_text('U+822A')
+    expect(status).to_contain_text('existing PDF is unchanged')
+    assert page.evaluate("test.savedPDF===test.data.get('/Notes/Shift.pdf')&&test.saveCount===test.writes.length")
 
     page.goto(origin+'?recovery')
     expect(status).to_contain_text('valid Codi document')

@@ -9,6 +9,7 @@ import {isAnimatedImage} from './animation.mjs';
 import {validateTable} from './table-validation.mjs';
 import './document-editor.css';
 import {DEFAULT_REPORT_NAME,FORMAT,REPORT_EXTENSION,readReport,reportPath} from './report-format.mjs';
+import {changedReport,matchesReport,reportContext,selectedReport,writeReportFile} from './report-revision.mjs';
 const MAX_IMAGE=4*1024*1024;
 
 const safeImage=src=>/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+=*$/i.test(src||'');
@@ -44,6 +45,9 @@ async function reportImage(data,mime){if(!imageMatchesType(data,mime))throw Erro
 export function mount(host){
  const {w,desktop}=host,{make,textButton,appInput}=host.ui,{mirrorFileContext,signedInSubject}=host.storage,launch=w.launchContext,owner=launch?.owner||signedInSubject();
  const state=w.documentEditor??={path:launch?.path||'/'+DEFAULT_REPORT_NAME,version:null,dirty:false,loaded:!launch,edits:0};if(owner)w.ownerSub=owner;
+ // A restored dirty buffer may predate revision tracking. An explicit
+ // reopen or a successful Save As is the only way to establish its binding.
+ let unboundPath=state.loaded&&state.dirty&&!state.version&&launch?.path===state.path?state.path:null;
  const body=make('div','window-content document-editor-content'),bar=make('div','document-filebar'),toolbar=make('div','document-toolbar'),surface=make('div','document-surface'),status=make('div','app-status'),warning=make('div','document-file-warning'),path=appInput('Document file path',state.path);
   status.setAttribute('role', 'status');
 
@@ -101,7 +105,7 @@ export function mount(host){
   more.click();
   more.focus();
  });
- async function load(target=state.path,expectedRevision){if(busy||!valid())return;busy=true;checkSerial++;lifecycle.changed();editor.setEditable(false,false);let fileRead=false;try{const c=await mirrorFileContext(),p=c.path(target),r=await c.files.read(p);if(!valid()||!c.valid())return;if(expectedRevision&&r.sha256!==expectedRevision)throw Error('The selected document changed. Choose it again from Files.');fileRead=true;
+ async function load(target=state.path,selection){if(busy||!valid())return;busy=true;checkSerial++;lifecycle.changed();editor.setEditable(false,false);let fileRead=false;try{const c=await mirrorFileContext(),p=c.path(target),r=await c.files.read(p);if(!valid()||!c.valid())return;if(!selectedReport(selection,r))throw Error('The selected document changed. Choose it again from Files.');fileRead=true;
       const importing=/\.txt$/i.test(p);
       const destination=importing?c.path(p.replace(/\.txt$/i,'.codidoc')):p;
       let document,saveAs;
@@ -120,12 +124,14 @@ export function mount(host){
       commandRevision++;
       retryPath=null;
       retryButton.hidden=true;
-      w.launchContext=importing?null:Object.freeze({version:1,storage:'mirror',path:p,owner});
+      w.launchContext=importing?null:reportContext(c,p,owner,r);
       // Retain the legacy source for version checks until Save As succeeds.
+      unboundPath=null;
       state.path=destination;
       path.value=saveAs||destination;
       setSaveLabel(!!saveAs);
       state.version=importing?null:r.version;
+      state.acceptedRevision=importing?null:r.acceptedRevision;
       state.loaded=true;
       state.dirty=importing;
       state.attention=r.status==='conflict';
@@ -134,7 +140,7 @@ export function mount(host){
       tell(saveAs?'Legacy Codi report. Save As creates a .codidoc copy and keeps the original .doc.':
         importing?'Text imported. Save a new report to keep your edits.':
         state.attention?'This file has conflicting copies. Resolve them in Files.':'Ready.');
-     }catch(e){if(valid()&&!state.loaded){state.path=target==='/'+DEFAULT_REPORT_NAME?'/Untitled-recovery.codidoc':'/'+DEFAULT_REPORT_NAME;state.version=null;state.loaded=true;state.dirty=false;state.attention=false;path.value=state.path;if(!fileRead&&launch?.path===target){retryPath=target;retryButton.hidden=false;}else w.launchContext=null;w.title=state.path.split('/').pop()+' — Document Editor';warn('');tell('Could not open document: '+e.message+(retryPath?' Retry opening it, or work in the separate blank document.':' A new blank document is ready.'));}else tell('Could not open document: '+e.message);}finally{busy=false;lifecycle.changed();if(valid()&&state.loaded){editor.setEditable(true,false);if(state.version)void mirrorFileContext().then(checkFile).catch(()=>{});}}}
+     }catch(e){if(valid()&&!state.loaded){state.path=target==='/'+DEFAULT_REPORT_NAME?'/Untitled-recovery.codidoc':'/'+DEFAULT_REPORT_NAME;state.version=null;state.acceptedRevision=null;state.loaded=true;state.dirty=false;state.attention=false;path.value=state.path;if(!fileRead&&launch?.path===target){retryPath=target;retryButton.hidden=false;}else w.launchContext=null;w.title=state.path.split('/').pop()+' — Document Editor';warn('');tell('Could not open document: '+e.message+(retryPath?' Retry opening it, or work in the separate blank document.':' A new blank document is ready.'));}else tell('Could not open document: '+e.message);}finally{busy=false;lifecycle.changed();if(valid()&&state.loaded){editor.setEditable(true,false);if(state.version)void mirrorFileContext().then(checkFile).catch(()=>{});}}}
  const savedConflict='Saved on this device. Enter a new filename and save to keep both versions.';
  function reportSave(storage,result){
     if(result.status==='conflict'){
@@ -150,8 +156,59 @@ export function mount(host){
       syncingVersion=result.version;
     }
   }
- async function save(){if(choosingFolder){tell('Finish choosing a folder before saving.');return;}if(busy||opening||!valid()||!state.loaded)return;busy=true;checkSerial++;lifecycle.changed();const guard=pendingFileOperation(),change=state.edits,target=path.value,current=state.path;let savedContext=null;try{const snapshot=editor.getJSON(),c=await mirrorFileContext(),p=reportPath(c,target,current);validateTree(snapshot);let version=null;try{const existing=await c.files.stat(p);if(existing.status==='conflict')throw Error('That filename has conflicting copies. Enter a new filename and save a separate copy.');if(p===state.path&&state.version){if(existing.version!==state.version)throw Error('The saved document changed. Save a copy or reopen it.');}else if(!await host.ui.confirm('Replace the existing document '+p+'?',{title:'Replace document',confirmLabel:'Replace',danger:true,signal:host.signal})){tell('Save cancelled. Your edits are still open.');return;}version=existing.version;}catch(e){if(e.message!=='File not found.')throw e;if(p===state.path&&state.version)throw Error('The saved document was removed. Save a copy or reopen it.');}if(!valid()||!c.valid())return;const bytes=new TextEncoder().encode(JSON.stringify({format:FORMAT,document:snapshot}));const r=await c.files.write(p,bytes,version);if(!valid()||!c.valid())return;retryPath=null;retryButton.hidden=true;w.launchContext=Object.freeze({version:1,storage:'mirror',path:p,owner});if(state.path!==p)commandRevision++;state.path=p;state.version=r.version;setSaveLabel(false);state.dirty=state.edits!==change;guard.committed();state.attention=r.status==='conflict';warn(state.attention?'This file has conflicting copies. Resolve them in Files.':'');savedContext=c;if(path.value===target)path.value=p;w.title=p.split('/').pop()+' — Document Editor';reportSave(c.storage,r);}catch(e){tell(e.message);}finally{guard.finish();busy=false;lifecycle.changed();if(valid()&&state.version)void (savedContext?Promise.resolve(savedContext):mirrorFileContext()).then(checkFile).catch(()=>{});}}
- async function pdf(previewOnly){if(choosingFolder){tell('Finish choosing a folder first.');return;}if(busy||opening||!valid()||!state.loaded)return;busy=true;checkSerial++;lifecycle.changed();const guard=previewOnly?null:pendingFileOperation(),button=previewOnly?'Preparing preview…':'Creating PDF…',target=path.value,current=state.path,change=state.edits;tell(button);try{const snapshot=editor.getJSON();validateTree(snapshot);const module=await import('./pdf-export.mjs'),bytes=await module.makePdf(snapshot);if(!valid())return;if(previewOnly){desktop.openPdfPreview(owner,bytes,target);if(valid())tell(state.edits===change?'PDF preview opened in PDF Viewer.':'PDF preview shows earlier edits; newer changes are not included.');}else{const c=await mirrorFileContext();const destination=c.path(reportPath(c,target,current).replace(REPORT_EXTENSION,'.pdf'));let version=null;try{const existing=await c.files.stat(destination);if(existing.status==='conflict')throw Error('Resolve the existing PDF conflict in Files first.');if(!await host.ui.confirm('Replace the existing PDF '+destination+'?',{title:'Replace PDF',confirmLabel:'Replace',danger:true,signal:host.signal})){tell('PDF export cancelled.');return;}version=existing.version;}catch(e){if(e.message!=='File not found.')throw e;}if(!valid()||!c.valid())return;const result=await c.files.write(destination,bytes,version);if(valid()&&c.valid())tell(result.status==='conflict'?'PDF saved on this device, but the server has a conflicting copy. Resolve it in Files: '+destination:state.edits===change?(c.storage==='temporary'?'PDF saved in this tab: ':'PDF saved on this device; syncing with server: ')+destination:'Saved a PDF of earlier edits; newer changes are not included: '+destination);}}catch(e){tell(e.message);}finally{guard?.finish();busy=false;lifecycle.changed();if(valid()&&state.version)void mirrorFileContext().then(checkFile).catch(()=>{});}}
+ async function save(){
+  if(choosingFolder){tell('Finish choosing a folder before saving.');return;}
+  if(busy||opening||!valid()||!state.loaded)return;
+  busy=true;checkSerial++;lifecycle.changed();
+  const guard=pendingFileOperation(),change=state.edits,target=path.value,current=state.path;
+  let savedContext=null;
+  try{
+   const snapshot=editor.getJSON(),c=await mirrorFileContext(),p=reportPath(c,target,current);
+   if(!valid()||!c.valid())return;
+   validateTree(snapshot);
+   if(p===unboundPath)throw Error(changedReport);
+   const same=p===state.path&&!!state.version;
+   let existing=null;
+   try{existing=await c.files.stat(p);}
+   catch(e){if(e.message!=='File not found.')throw e;}
+   if(!valid()||!c.valid())return;
+   if(same&&(!existing||!matchesReport(c,state,existing)))throw Error(changedReport);
+   if(existing?.status==='conflict')throw Error('That filename has conflicting copies. Enter a new filename and save a separate copy.');
+   if(existing&&!same&&!await host.ui.confirm('Replace the existing document '+p+'?',{
+    title:'Replace document',confirmLabel:'Replace',danger:true,signal:host.signal
+   })){tell('Save cancelled. Your edits are still open.');return;}
+   if(!valid()||!c.valid())return;
+   const bytes=new TextEncoder().encode(JSON.stringify({format:FORMAT,document:snapshot}));
+   // Never refresh a saved binding from stat. Only a deliberate replacement
+   // uses the destination identity presented for confirmation.
+   const r=await writeReportFile(c,p,bytes,same?state:existing,host.signal);
+   if(!valid()||!c.valid())return;
+   retryPath=null;retryButton.hidden=true;
+   w.launchContext=reportContext(c,p,owner,r);
+   if(state.path!==p)commandRevision++;
+   unboundPath=null;
+   state.path=p;state.version=r.version;state.acceptedRevision=r.acceptedRevision;
+   state.dirty=state.edits!==change;guard.committed();state.attention=r.status==='conflict';
+   setSaveLabel(state.attention);
+   warn(state.attention?'This file has conflicting copies. Resolve them in Files.':'');
+   savedContext=c;
+   if(path.value===target)path.value=p;
+   w.title=p.split('/').pop()+' — Document Editor';
+   reportSave(c.storage,r);
+  }catch(e){
+   if(valid()){
+    if(e.message===changedReport){
+     state.attention=true;setSaveLabel(true);warn(changedReport);
+     tell('Not saved. Your edits are still open.');
+    }else tell(e.message);
+   }
+  }
+  finally{
+   guard.finish();busy=false;lifecycle.changed();
+   if(valid()&&state.version)void (savedContext?Promise.resolve(savedContext):mirrorFileContext()).then(checkFile).catch(()=>{});
+  }
+ }
+ async function pdf(previewOnly){if(choosingFolder){tell('Finish choosing a folder first.');return;}if(busy||opening||!valid()||!state.loaded)return;busy=true;checkSerial++;lifecycle.changed();const guard=previewOnly?null:pendingFileOperation(),button=previewOnly?'Preparing preview…':'Creating PDF…',target=path.value,current=state.path,change=state.edits;tell(button);try{const snapshot=editor.getJSON();validateTree(snapshot);const module=await import('./pdf-export.mjs'),bytes=await module.makePdf(snapshot);if(!valid())return;if(previewOnly){desktop.openPdfPreview(owner,bytes,target);if(valid())tell(state.edits===change?'PDF preview opened in PDF Viewer.':'PDF preview shows earlier edits; newer changes are not included.');}else{const c=await mirrorFileContext();const destination=c.path(reportPath(c,target,current).replace(REPORT_EXTENSION,'.pdf'));let previous=null;try{const existing=await c.files.stat(destination);if(existing.status==='conflict')throw Error('Resolve the existing PDF conflict in Files first.');if(!await host.ui.confirm('Replace the existing PDF '+destination+'?',{title:'Replace PDF',confirmLabel:'Replace',danger:true,signal:host.signal})){tell('PDF export cancelled.');return;}previous=existing;}catch(e){if(e.message!=='File not found.')throw e;}if(!valid()||!c.valid())return;const result=await writeReportFile(c,destination,bytes,previous,host.signal);if(valid()&&c.valid())tell(result.status==='conflict'?'PDF saved on this device, but the server has a conflicting copy. Resolve it in Files: '+destination:state.edits===change?(c.storage==='temporary'?'PDF saved in this tab: ':'PDF saved on this device; syncing with server: ')+destination:'Saved a PDF of earlier edits; newer changes are not included: '+destination);}}catch(e){tell(e.message);}finally{guard?.finish();busy=false;lifecycle.changed();if(valid()&&state.version)void mirrorFileContext().then(checkFile).catch(()=>{});}}
  const saveButton=textButton('Save',save,'document-save');
  function setSaveLabel(migrating){
   const label=migrating?'Save As':'Save';
@@ -165,7 +222,7 @@ export function mount(host){
   button.setAttribute('aria-label',button.textContent);
  }
  bar.append(fileIdentity,fileActions);toolbar.setAttribute('role','toolbar');toolbar.setAttribute('aria-label','Document formatting');updateControls();
- const retryButton=textButton('Retry opening document',async()=>{if(busy||opening||choosingFolder||!valid()||!retryPath)return;opening=true;lifecycle.changed();const target=retryPath,revision=state.edits,doc=documentSerial;try{if(state.dirty&&!await host.ui.confirm('Discard unsaved edits and retry opening the original document?',{title:'Unsaved changes',confirmLabel:'Discard changes',cancelLabel:'Keep editing',danger:true,signal:host.signal}))return;if(!valid())return;if(state.edits!==revision||documentSerial!==doc||retryPath!==target){tell('The report changed while confirming. Try again.');return;}await load(target);}finally{opening=false;lifecycle.changed();}});retryButton.hidden=true;fileActions.append(retryButton);
+ const retryButton=textButton('Retry opening document',async()=>{if(busy||opening||choosingFolder||!valid()||!retryPath)return;opening=true;lifecycle.changed();const target=retryPath,revision=state.edits,doc=documentSerial;try{if(state.dirty&&!await host.ui.confirm('Discard unsaved edits and retry opening the original document?',{title:'Unsaved changes',confirmLabel:'Discard changes',cancelLabel:'Keep editing',danger:true,signal:host.signal}))return;if(!valid())return;if(state.edits!==revision||documentSerial!==doc||retryPath!==target){tell('The report changed while confirming. Try again.');return;}await load(target,launch);}finally{opening=false;lifecycle.changed();}});retryButton.hidden=true;fileActions.append(retryButton);
  body.append(bar,toolbar,surface,warning,status);body.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save();}});
  if(host.commands){
   const ready=()=>{if(!valid()||busy||opening||choosingFolder||!state.loaded||retryPath)throw Error('The document is not ready.');};
@@ -173,13 +230,19 @@ export function mount(host){
   const inspect=host.commands.register({id:'inspect',description:'Inspect bounded plain text from the current rich-text document.',parameters:{type:'object',properties:{limit:{type:'integer',minimum:1,maximum:32768}},additionalProperties:false}},args=>{ready();argsFor(args,['limit']);const limit=args.limit??8192;if(!Number.isSafeInteger(limit)||limit<1||limit>32768)throw Error('Invalid text limit.');const text=editor.getText({blockSeparator:'\n'});let result=text.slice(0,limit),truncated=text.length>limit;if(/[\uD800-\uDBFF]$/.test(result)){result=result.slice(0,-1);truncated=true;}return {path:state.path,revision:commandRevision,dirty:state.dirty,text:result,truncated,note:'Plain text omits images and formatting.'};});host.onDispose(inspect);
   const append=host.commands.register({id:'append-paragraph',description:'Append a plain-text paragraph without replacing the existing rich document.',parameters:{type:'object',required:['revision','text'],properties:{revision:{type:'integer',minimum:0},text:{type:'string',minLength:1,maxLength:4096}},additionalProperties:false}},args=>{ready();argsFor(args,['revision','text']);if(!Number.isSafeInteger(args.revision)||args.revision!==commandRevision)throw Error('The document changed. Inspect it again.');if(editor.isFocused)throw Error('Finish editing the document first.');if(typeof args.text!=='string'||!args.text.length||args.text.length>4096||/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(args.text))throw Error('Provide valid text of at most 4096 characters.');const added=editor.commands.insertContentAt(editor.state.doc.content.size,{type:'paragraph',content:[{type:'text',text:args.text}]});if(!added)throw Error('Could not append a paragraph.');return {path:state.path,revision:commandRevision,dirty:state.dirty};});host.onDispose(append);
  }
- if(!state.loaded){editor.setEditable(false,false);queueMicrotask(()=>load(launch?.path,launch?.sha256));}else tell('Start typing or open a report or .txt file.');
- async function checkFile(c){if(!valid()||!c.valid()||busy||!state.version)return;const id=++checkSerial,prior=state.version,target=state.path;try{const r=await c.files.stat(target);if(!valid()||!c.valid()||busy||id!==checkSerial||prior!==state.version||target!==state.path)return;state.attention=r.version!==prior||r.status==='conflict';
+ if(!state.loaded){editor.setEditable(false,false);queueMicrotask(()=>load(launch?.path,launch));}else tell('Start typing or open a report or .txt file.');
+ async function checkFile(c){
+  if(!valid()||!c.valid()||busy)return;
+  if(unboundPath){state.attention=true;setSaveLabel(true);warn(changedReport);return;}
+  if(!state.version)return;
+  const id=++checkSerial,prior=state.version,target=state.path;try{const r=await c.files.stat(target);if(!valid()||!c.valid()||busy||id!==checkSerial||prior!==state.version||target!==state.path)return;const changed=!matchesReport(c,state,r);
+    state.attention=changed||r.status==='conflict';
+    setSaveLabel(state.attention||/\.doc$/i.test(target));
     if(syncingVersion===prior){
       if(r.status==='conflict')tell(savedConflict);
-      else if(r.version===prior&&r.status==='synced')tell('Saved to your account.');
+      else if(!changed&&r.status==='synced')tell('Saved to your account.');
     }
-    warn(r.status==='conflict'?'The saved document has conflicting copies.':r.version!==prior?'The saved document changed. Your edits are still open; check Files before saving.':'');}catch{if(valid()&&c.valid()&&!busy&&id===checkSerial&&prior===state.version&&target===state.path){state.attention=true;warn('The saved document could not be checked. Your edits are still open.');}}}
+    warn(r.status==='conflict'?'The saved document has conflicting copies.':changed?changedReport:'');}catch{if(valid()&&c.valid()&&!busy&&id===checkSerial&&prior===state.version&&target===state.path){state.attention=true;setSaveLabel(true);warn('The saved report is unavailable. Enter a different filename and choose Save As.');}}}
  queueMicrotask(async()=>{try{const c=await mirrorFileContext();if(!valid()||!c.valid())return;fileLabel.textContent=c.storage==='temporary'?'Report name (.codidoc) · This tab only':'Report name (.codidoc) · My files';
   unsubscribe=c.files.subscribe(()=>checkFile(c));await checkFile(c);}catch(e){tell(e.message);}});
  return {element:body,lifecycle:Object.freeze({snapshot:lifecycle.snapshot,subscribe:lifecycle.subscribe,quiesce:lifecycle.quiesce}),dispose(){if(disposed)return;disposed=true;lifecycle.close();checkSerial++;unsubscribe();editor.destroy();}};

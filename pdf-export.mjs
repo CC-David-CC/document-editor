@@ -12,7 +12,11 @@ const safeUrl=url=>{try{return ['http:','https:','mailto:'].includes(new URL(url
 const outsideRoboto=/[^\u0009-\u000a\u000d\u0020-\u007e\u00a0-\u017f\u018f\u0192\u01a0-\u01a1\u01af-\u01b0\u01f0\u01fa-\u01ff\u0218-\u021b\u0237\u0384-\u038a\u038c\u038e-\u03a1\u03a3-\u03ce\u03d1-\u03d2\u03d6\u2000-\u200b\u2010-\u2011\u2013-\u2015\u2017-\u201e\u2020-\u2022\u2025-\u2027\u2030\u2032-\u2033\u2039-\u203a\u203c\u2044\u2070\u2074-\u208e\u20ac\u2202\u2206\u220f\u2211-\u2212\u221a\u221e\u222b\u2248\u2260\u2264-\u2265]/u;
 const outsideNotoLatin=/[^\u0020-\u007e\u00a0-\u024f\u0300-\u036f\u1e00-\u1eff]/u;
 const fallbackLatin=/^\p{Script=Latin}\p{Mark}*$/u;
-function unsupported(text){const cp=text.codePointAt(0).toString(16).toUpperCase().padStart(4,'0');throw Error('PDF export contains unsupported characters (U+'+cp+').');}
+function unsupported(text){
+ const cp=text.codePointAt(0).toString(16).toUpperCase().padStart(4,'0');
+ const label=text.length<=16&&!/[\p{C}\p{Z}]/u.test(text)?'“'+text+'” (U+'+cp+')':'U+'+cp;
+ throw Error('PDF cannot display '+label+'. Replace this character and try again. Any existing PDF is unchanged.');
+}
 let notoVfs;
 async function loadNoto(){
  return notoVfs??=Promise.all(Object.entries({'NotoSans-Regular.ttf':notoRegular,'NotoSans-Italic.ttf':notoItalic,'NotoSans-Bold.ttf':notoBold,'NotoSans-BoldItalic.ttf':notoBoldItalic}).map(async([name,url])=>{const response=await fetch(url);if(!response.ok)throw Error('Could not load the PDF fallback font.');const bytes=new Uint8Array(await response.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=32768)binary+=String.fromCharCode(...bytes.subarray(i,i+32768));return [name,btoa(binary)];})).then(Object.fromEntries).catch(error=>{notoVfs=null;throw error;});

@@ -26,3 +26,18 @@ The browser test intercepts requests and loads the compiled app, fonts and
 PDF generator. An in-memory guest host provides only synthetic reports.
 Desktop and touch-emulated phone runs exercise legacy Save As, replacement
 cancellation, Word filename rejection, PDF output and damaged-file recovery.
+
+## Conditional guest saves
+
+Set `STORAGE` to a WebOS Storage checkout that provides revision-aware
+temporary files. After building as above, run the browser regression.
+
+```bash
+python -B tests/revision_browser.py node_modules/.qa "$STORAGE/active-system/storage/browser"
+```
+
+The test imports the real temporary file and mirror modules into an offline
+Chromium fixture. Synthetic reports exercise two normal saves, replacement
+with identical and different bytes, rename back to the original name, missing
+files, a swap between stat and write, stale launch metadata, retry, older
+dirty buffers without revision metadata and recovery under a different name.

@@ -48,6 +48,12 @@ for confirmation. A changed or removed report requires reopening or saving
 a copy. PDF export captures the document and destination at the start and
 reports if later edits were left out.
 
+For guest reports, Save checks the original file identity and revision as well
+as the contents. If Files moves, deletes or replaces the original, even with
+identical bytes, your edits remain in the window. Enter a new report name
+and choose **Save As**. An older restored draft that lacks the original file
+identity also needs a separate name.
+
 Use the Image button to choose a PNG, JPEG, or WebP already in My files.
 The image's filename must match its file signature; mismatches are rejected
 before changing the report. Images are also decoded before insertion, but the
