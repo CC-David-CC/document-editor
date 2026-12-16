@@ -224,6 +224,26 @@ export function mount(host){
  bar.append(fileIdentity,fileActions);toolbar.setAttribute('role','toolbar');toolbar.setAttribute('aria-label','Document formatting');updateControls();
  const retryButton=textButton('Retry opening document',async()=>{if(busy||opening||choosingFolder||!valid()||!retryPath)return;opening=true;lifecycle.changed();const target=retryPath,revision=state.edits,doc=documentSerial;try{if(state.dirty&&!await host.ui.confirm('Discard unsaved edits and retry opening the original document?',{title:'Unsaved changes',confirmLabel:'Discard changes',cancelLabel:'Keep editing',danger:true,signal:host.signal}))return;if(!valid())return;if(state.edits!==revision||documentSerial!==doc||retryPath!==target){tell('The report changed while confirming. Try again.');return;}await load(target,launch);}finally{opening=false;lifecycle.changed();}});retryButton.hidden=true;fileActions.append(retryButton);
  body.append(bar,toolbar,surface,warning,status);body.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();save();}});
+ // Window IDs and filenames survive an in-place Open, even A -> B -> A.
+ // Invalidate at the start of the transition, before file I/O or a picker.
+ let commandDocument=null;
+ const invalidateDocument=()=>{
+  const prior=commandDocument;
+  commandDocument=null;
+  prior?.abort();
+ };
+ if(host.commands?.bindDocument){
+  const readyDocument=()=>valid()&&state.loaded&&!busy&&!opening&&!choosingFolder&&!retryPath;
+  const unsubscribeBinding=lifecycle.subscribe(()=>{
+   if(!readyDocument())invalidateDocument();
+  });
+  const unbind=host.commands.bindDocument(()=>{
+   if(!readyDocument())return null;
+   commandDocument??=new AbortController();
+   return commandDocument.signal;
+  });
+  host.onDispose(()=>{unsubscribeBinding();unbind();invalidateDocument();});
+ }
  if(host.commands){
   const ready=()=>{if(!valid()||busy||opening||choosingFolder||!state.loaded||retryPath)throw Error('The document is not ready.');};
   const argsFor=(args,keys)=>{if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>!keys.includes(k)))throw Error('Invalid command arguments.');};
@@ -245,5 +265,5 @@ export function mount(host){
     warn(r.status==='conflict'?'The saved document has conflicting copies.':changed?changedReport:'');}catch{if(valid()&&c.valid()&&!busy&&id===checkSerial&&prior===state.version&&target===state.path){state.attention=true;setSaveLabel(true);warn('The saved report is unavailable. Enter a different filename and choose Save As.');}}}
  queueMicrotask(async()=>{try{const c=await mirrorFileContext();if(!valid()||!c.valid())return;fileLabel.textContent=c.storage==='temporary'?'Report name (.codidoc) · This tab only':'Report name (.codidoc) · My files';
   unsubscribe=c.files.subscribe(()=>checkFile(c));await checkFile(c);}catch(e){tell(e.message);}});
- return {element:body,lifecycle:Object.freeze({snapshot:lifecycle.snapshot,subscribe:lifecycle.subscribe,quiesce:lifecycle.quiesce}),dispose(){if(disposed)return;disposed=true;lifecycle.close();checkSerial++;unsubscribe();editor.destroy();}};
+ return {element:body,lifecycle:Object.freeze({snapshot:lifecycle.snapshot,subscribe:lifecycle.subscribe,quiesce:lifecycle.quiesce}),dispose(){if(disposed)return;disposed=true;invalidateDocument();lifecycle.close();checkSerial++;unsubscribe();editor.destroy();}};
 }
